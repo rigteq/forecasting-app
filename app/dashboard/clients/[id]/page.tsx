@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import api from "@/utils/api";
+import { getSafeUiErrorMessage } from "@/utils/safeErrors";
 import { toast } from "react-toastify";
 
 import { useParams } from "next/navigation";
@@ -17,6 +18,9 @@ export default function ClientDashboard() {
   const [clientName, setClientName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [pin, setPin] = useState("");
+  const [hasPin, setHasPin] = useState(false);
+  const [twoFactorEnabled, setTwoFactorEnabled] = useState(false);
   const [isValid, setIsValid] = useState(true);
 
   // Client specific default values
@@ -34,6 +38,8 @@ export default function ClientDashboard() {
 
       setClientName(data.username || "");
       setEmail(data.email || "");
+      setHasPin(Boolean(data.hasPin));
+      setTwoFactorEnabled(Boolean(data.twoFactorEnabled));
       setIsValid(data.isValid !== false);
       setForecastDays(String(data.forecastDays || 15));
       setTransitTime(String(data.transitTime || 7));
@@ -45,7 +51,10 @@ export default function ClientDashboard() {
   };
 
   const handleSave = async () => {
-    const token = localStorage.getItem("accessToken");
+    if (pin && !/^\d{4}$/.test(pin)) {
+      toast.error("Login PIN must be exactly 4 digits");
+      return;
+    }
 
     try {
       await api.put(
@@ -53,19 +62,24 @@ export default function ClientDashboard() {
         {
           username: clientName,
           email: email,
-          password: password,
+          password: password || undefined,
+          pin: pin || undefined,
           isValid: isValid,
           forecastDays: parseInt(forecastDays),
           transitTime: parseInt(transitTime),
         }
       );
 
+      if (pin) {
+        setHasPin(true);
+        setPin("");
+      }
       setIsSaved(true);
       setTimeout(() => setIsSaved(false), 3000);
 
     } catch (error: unknown) {
       const msg = (error as { response?: { data?: { message?: string } } })?.response?.data?.message;
-      toast.error(msg || "Failed to update client");
+      toast.error(getSafeUiErrorMessage(msg, "Failed to update client"));
     }
   };
 
@@ -167,6 +181,24 @@ export default function ClientDashboard() {
                   onChange={(e) => setPassword(e.target.value)}
                   className="w-full bg-gray-50 border border-gray-300 rounded px-4 py-3 font-bold text-gray-700 focus:outline-none focus:ring-1 focus:ring-[#1c5ba9]/50 transition-all shadow-sm"
                 />
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <label className="text-xs font-black text-gray-500 uppercase tracking-widest px-1">
+                  4-Digit Login PIN ({hasPin ? "Set" : "Not Set"})
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={4}
+                  placeholder={hasPin ? "Enter 4 digits to update PIN" : "Set 4-digit PIN (optional)"}
+                  value={pin}
+                  onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                  className="w-full bg-gray-50 border border-gray-300 rounded px-4 py-3 font-mono font-bold text-gray-700 focus:outline-none focus:ring-1 focus:ring-[#1c5ba9]/50 transition-all shadow-sm"
+                />
+                <p className="text-[10px] text-gray-400 font-medium italic mt-1 px-1">
+                  2FA Status: {twoFactorEnabled ? "Enabled by user" : "Off"}
+                </p>
               </div>
 
               <div className="flex flex-col gap-2">
