@@ -1,19 +1,20 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
+import { toast } from "react-toastify";
 import {
   Eye,
   EyeOff,
-  Lock,
-  KeyRound,
   Mail,
   LifeBuoy,
   ArrowLeft,
   ShieldCheck,
   CheckCircle2,
-  Send
+  Send,
+  KeyRound,
+  Lock
 } from "lucide-react";
 import { getSafeUiErrorMessage, parseJsonSafely } from "@/utils/safeErrors";
 
@@ -32,9 +33,14 @@ export default function Login() {
   // Login credentials
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [pin, setPin] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+
+  // PIN login state (4-box OTP-style auto-submit)
+  const [pinDigits, setPinDigits] = useState<string[]>(["", "", "", ""]);
   const [showPin, setShowPin] = useState(false);
+  const pinInputRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const usernameInputRef = useRef<HTMLInputElement | null>(null);
+  const passwordInputRef = useRef<HTMLInputElement | null>(null);
 
   // Forgot password state
   const [forgotEmail, setForgotEmail] = useState("");
@@ -46,10 +52,26 @@ export default function Login() {
   const [otp, setOtp] = useState("");
 
   // Shared UI state
-  const [error, setError] = useState("");
-  const [infoMessage, setInfoMessage] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [isResending, setIsResending] = useState(false);
+
+  const notifyError = (message: string) => {
+    toast.dismiss("auth-error");
+    toast.error(message, {
+      position: "top-right",
+      autoClose: 5000,
+      toastId: "auth-error",
+    });
+  };
+
+  const notifySuccess = (message: string) => {
+    toast.dismiss("auth-info");
+    toast.success(message, {
+      position: "top-right",
+      autoClose: 4000,
+      toastId: "auth-info",
+    });
+  };
 
   useEffect(() => {
     const token = localStorage.getItem("accessToken");
@@ -91,38 +113,44 @@ export default function Login() {
     }
   };
 
-  const handleSwitchMethod = (method: LoginMethod) => {
-    setLoginMethod(method);
-    setError("");
-    setInfoMessage("");
-  };
-
   const goBackToLogin = () => {
     setViewMode("login");
-    setError("");
-    setInfoMessage("");
     setOtp("");
     setChallengeToken("");
+    setPinDigits(["", "", "", ""]);
   };
 
-  const handleLoginSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    setError("");
-    setInfoMessage("");
+  const handleToggleLoginMethod = () => {
+    setPinDigits(["", "", "", ""]);
+    if (loginMethod === "PASSWORD") {
+      setShowPin(false);
+      setLoginMethod("PIN");
+      setTimeout(() => {
+        if (username.trim()) {
+          pinInputRefs.current[0]?.focus();
+        } else {
+          usernameInputRef.current?.focus();
+        }
+      }, 20);
+    } else {
+      setLoginMethod("PASSWORD");
+      setTimeout(() => {
+        passwordInputRef.current?.focus();
+      }, 20);
+    }
+  };
 
+  const submitPinLogin = async (fullPin: string) => {
     const trimmedUsername = username.trim();
     if (!trimmedUsername) {
-      setError("Please enter your username.");
+      notifyError("Please enter your username first.");
+      setPinDigits(["", "", "", ""]);
+      usernameInputRef.current?.focus();
       return;
     }
 
-    if (loginMethod === "PIN") {
-      if (!/^\d{4}$/.test(pin)) {
-        setError("Please enter your 4-digit numeric PIN.");
-        return;
-      }
-    } else if (!password) {
-      setError("Please enter your password.");
+    if (!/^\d{4}$/.test(fullPin)) {
+      notifyError("Please enter a valid 4-digit PIN");
       return;
     }
 
@@ -135,9 +163,8 @@ export default function Login() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           username: trimmedUsername,
-          loginMethod,
-          password: loginMethod === "PASSWORD" ? password : null,
-          pin: loginMethod === "PIN" ? pin : null,
+          loginMethod: "PIN",
+          pin: fullPin,
         }),
       });
 
@@ -147,7 +174,168 @@ export default function Login() {
         | undefined;
 
       if (!res.ok || payload?.status === "ERROR") {
-        setError(
+        notifyError(
+          getSafeUiErrorMessage(
+            payload?.message || payload?.error,
+            "Invalid username or 4-digit PIN"
+          )
+        );
+        setPinDigits(["", "", "", ""]);
+        setTimeout(() => pinInputRefs.current[0]?.focus(), 30);
+        return;
+      }
+
+      if (!data) {
+        notifyError("Unable to sign in right now. Please try again shortly.");
+        setPinDigits(["", "", "", ""]);
+        return;
+      }
+
+      if (data.requires2fa === "true") {
+        setChallengeToken(data.challengeToken || "");
+        setTwoFaMaskedEmail(data.maskedEmail || "your registered email");
+        setOtp("");
+        setPinDigits(["", "", "", ""]);
+        setViewMode("2fa");
+        return;
+      }
+
+      if (!data.accessToken || !data.refreshToken || !data.role) {
+        notifyError("Unable to sign in right now. Please try again shortly.");
+        setPinDigits(["", "", "", ""]);
+        return;
+      }
+
+      completeLoginRedirect({
+        accessToken: data.accessToken,
+        refreshToken: data.refreshToken,
+        role: data.role,
+      });
+    } catch {
+      notifyError("Unable to reach the server. Please check your connection and try again.");
+      setPinDigits(["", "", "", ""]);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handlePinDigitChange = (index: number, value: string) => {
+    if (isLoading) return;
+    const digitsOnly = value.replace(/\D/g, "");
+    if (!digitsOnly) {
+      const updated = [...pinDigits];
+      updated[index] = "";
+      setPinDigits(updated);
+      return;
+    }
+
+    // Handle multi-digit input (e.g., autofill or fast paste)
+    if (digitsOnly.length > 1) {
+      const updated = [...pinDigits];
+      for (let offset = 0; offset < digitsOnly.length && index + offset < 4; offset++) {
+        updated[index + offset] = digitsOnly[offset];
+      }
+      setPinDigits(updated);
+      const nextEmpty = updated.findIndex((d) => !d);
+      if (nextEmpty !== -1) {
+        pinInputRefs.current[nextEmpty]?.focus();
+      } else {
+        pinInputRefs.current[3]?.focus();
+        submitPinLogin(updated.join(""));
+      }
+      return;
+    }
+
+    const updated = [...pinDigits];
+    updated[index] = digitsOnly;
+    setPinDigits(updated);
+
+    if (index < 3) {
+      pinInputRefs.current[index + 1]?.focus();
+    }
+
+    if (updated.every((d) => /^\d$/.test(d))) {
+      submitPinLogin(updated.join(""));
+    }
+  };
+
+  const handlePinKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (isLoading) return;
+    if (e.key === "Backspace") {
+      if (pinDigits[index]) {
+        const updated = [...pinDigits];
+        updated[index] = "";
+        setPinDigits(updated);
+      } else if (index > 0) {
+        const updated = [...pinDigits];
+        updated[index - 1] = "";
+        setPinDigits(updated);
+        pinInputRefs.current[index - 1]?.focus();
+      }
+    } else if (e.key === "ArrowLeft" && index > 0) {
+      pinInputRefs.current[index - 1]?.focus();
+    } else if (e.key === "ArrowRight" && index < 3) {
+      pinInputRefs.current[index + 1]?.focus();
+    }
+  };
+
+  const handlePinPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    if (isLoading) return;
+    const pasted = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 4);
+    if (!pasted) return;
+    e.preventDefault();
+    const updated = ["", "", "", ""];
+    for (let i = 0; i < pasted.length; i++) {
+      updated[i] = pasted[i];
+    }
+    setPinDigits(updated);
+    if (pasted.length === 4) {
+      pinInputRefs.current[3]?.focus();
+      submitPinLogin(updated.join(""));
+    } else {
+      pinInputRefs.current[pasted.length]?.focus();
+    }
+  };
+
+  const handleLoginSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+
+    if (loginMethod === "PIN") {
+      await submitPinLogin(pinDigits.join(""));
+      return;
+    }
+
+    const trimmedUsername = username.trim();
+    if (!trimmedUsername) {
+      notifyError("Please enter your username.");
+      return;
+    }
+
+    if (!password) {
+      notifyError("Please enter your password.");
+      return;
+    }
+
+    setIsLoading(true);
+    clearAuthStorage();
+
+    try {
+      const res = await fetch("/api/backend/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: trimmedUsername,
+          password,
+        }),
+      });
+
+      const payload = await parseJsonSafely(res);
+      const data = payload?.data as
+        | { accessToken?: string; refreshToken?: string; role?: string; requires2fa?: string; challengeToken?: string; maskedEmail?: string }
+        | undefined;
+
+      if (!res.ok || payload?.status === "ERROR") {
+        notifyError(
           getSafeUiErrorMessage(
             payload?.message || payload?.error,
             "Unable to sign in right now. Please check your credentials or try again shortly."
@@ -157,7 +345,7 @@ export default function Login() {
       }
 
       if (!data) {
-        setError("Unable to sign in right now. Please try again shortly.");
+        notifyError("Unable to sign in right now. Please try again shortly.");
         return;
       }
 
@@ -170,7 +358,7 @@ export default function Login() {
       }
 
       if (!data.accessToken || !data.refreshToken || !data.role) {
-        setError("Unable to sign in right now. Please try again shortly.");
+        notifyError("Unable to sign in right now. Please try again shortly.");
         return;
       }
 
@@ -180,7 +368,7 @@ export default function Login() {
         role: data.role,
       });
     } catch {
-      setError("Unable to reach the server. Please check your connection and try again.");
+      notifyError("Unable to reach the server. Please check your connection and try again.");
     } finally {
       setIsLoading(false);
     }
@@ -188,11 +376,9 @@ export default function Login() {
 
   const handleVerify2faSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    setError("");
-    setInfoMessage("");
 
     if (!/^\d{6}$/.test(otp.trim())) {
-      setError("Please enter the 6-digit verification code from your email.");
+      notifyError("Please enter the 6-digit verification code from your email.");
       return;
     }
 
@@ -208,7 +394,7 @@ export default function Login() {
       const data = payload?.data as { accessToken?: string; refreshToken?: string; role?: string } | undefined;
 
       if (!res.ok || payload?.status === "ERROR") {
-        setError(
+        notifyError(
           getSafeUiErrorMessage(
             payload?.message || payload?.error,
             "Invalid verification code. Please check your email and try again."
@@ -218,7 +404,7 @@ export default function Login() {
       }
 
       if (!data || !data.accessToken || !data.refreshToken || !data.role) {
-        setError("Unable to complete verification right now. Please sign in again.");
+        notifyError("Unable to complete verification right now. Please sign in again.");
         return;
       }
 
@@ -228,15 +414,13 @@ export default function Login() {
         role: data.role,
       });
     } catch {
-      setError("Unable to verify code right now. Please try again.");
+      notifyError("Unable to verify code right now. Please try again.");
     } finally {
       setIsLoading(false);
     }
   };
 
   const handleResend2faOtp = async () => {
-    setError("");
-    setInfoMessage("");
     setIsResending(true);
     try {
       const res = await fetch("/api/backend/api/auth/login/resend-otp", {
@@ -246,7 +430,7 @@ export default function Login() {
       });
       const payload = await parseJsonSafely(res);
       if (!res.ok || payload?.status === "ERROR") {
-        setError(
+        notifyError(
           getSafeUiErrorMessage(
             payload?.message || payload?.error,
             "Could not resend verification code. Please sign in again."
@@ -260,25 +444,22 @@ export default function Login() {
       if (typeof payload?.data?.maskedEmail === "string") {
         setTwoFaMaskedEmail(payload.data.maskedEmail);
       }
-      setInfoMessage("A fresh 6-digit code has been sent to your email.");
+      notifySuccess("A fresh 6-digit code has been sent to your email.");
     } catch {
-      setError("Could not resend code right now. Please try again.");
+      notifyError("Could not resend code right now. Please try again.");
     } finally {
       setIsResending(false);
     }
   };
 
   const submitForgotPasswordRequest = async (emailInput: string) => {
-    setError("");
-    setInfoMessage("");
-
     const trimmed = emailInput.trim();
     if (!trimmed) {
-      setError("Please enter your registered email address.");
+      notifyError("Please enter your registered email address.");
       return;
     }
     if (!EMAIL_REGEX.test(trimmed)) {
-      setError("Please enter a valid email address (for example, name@company.com).");
+      notifyError("Please enter a valid email address (for example, name@company.com).");
       return;
     }
 
@@ -291,7 +472,7 @@ export default function Login() {
       });
       const payload = await parseJsonSafely(res);
       if (!res.ok || payload?.status === "ERROR") {
-        setError(
+        notifyError(
           getSafeUiErrorMessage(
             payload?.message || payload?.error,
             "We could not send a reset link right now. Please verify your email or contact support@vardhanforecasting.com."
@@ -304,9 +485,9 @@ export default function Login() {
         typeof payload?.data?.maskedEmail === "string" ? payload.data.maskedEmail : trimmed
       );
       setViewMode("forgot-sent");
-      setInfoMessage("Reset link sent! Please check your inbox.");
+      notifySuccess("Reset link sent! Please check your inbox.");
     } catch {
-      setError("Server error while sending reset email. Please try again shortly.");
+      notifyError("Unable to reach the server right now. Please try again shortly.");
     } finally {
       setIsLoading(false);
     }
@@ -321,16 +502,16 @@ export default function Login() {
     <div className="flex flex-col min-h-screen bg-white font-sans text-gray-900 overflow-x-hidden">
       <main className="flex-grow flex w-full">
         {/* Left 60% Branding */}
-        <div className="hidden lg:flex flex-col justify-center items-center w-[60%] bg-[#1c5ba9] p-8 text-white relative overflow-hidden">
+        <div className="hidden lg:flex flex-col justify-center items-center w-[60%] bg-[#1c5ba9] p-6 text-white relative overflow-hidden">
           <div className="absolute inset-0 opacity-10 bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-white to-transparent"></div>
 
           <div className="relative z-10 text-center flex flex-col items-center">
-            <div className="bg-white p-6 rounded-2xl shadow-xl mb-8">
+            <div className="bg-white p-5 rounded-2xl shadow-xl mb-6">
               <Image
                 src="/velogo.png"
                 alt="Vardhan Enterprises Logo"
-                width={250}
-                height={120}
+                width={230}
+                height={110}
                 className="object-contain"
                 style={{ width: "auto", height: "auto" }}
                 priority
@@ -343,85 +524,29 @@ export default function Login() {
         </div>
 
         {/* Right 40% Auth Panel */}
-        <div className="w-full lg:w-[40%] flex flex-col justify-center items-center p-6 sm:p-8 lg:p-14 bg-white relative z-10 shadow-[-10px_0_30px_rgba(0,0,0,0.05)]">
-          {/* Top-Right Minimalist Contact Admin / Support Button */}
-          {viewMode !== "support" && (
-            <div className="w-full flex justify-end mb-4 lg:mb-0 lg:absolute lg:top-6 lg:right-6">
-              <button
-                type="button"
-                onClick={() => {
-                  setError("");
-                  setInfoMessage("");
-                  setViewMode("support");
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold text-gray-600 hover:text-[#1c5ba9] bg-gray-100 hover:bg-blue-50 border border-gray-200 hover:border-blue-200 transition-colors cursor-pointer"
-              >
-                <LifeBuoy size={14} />
-                <span>Contact Admin / Support</span>
-              </button>
-            </div>
-          )}
-
+        <div className="w-full lg:w-[40%] flex flex-col justify-center items-center px-6 py-4 sm:px-8 sm:py-6 lg:px-12 lg:py-4 bg-white relative z-10 shadow-[-10px_0_30px_rgba(0,0,0,0.05)]">
           <div className="w-full max-w-sm flex flex-col">
-            <div className="lg:hidden mb-6 flex justify-center">
+            <div className="lg:hidden mb-4 flex justify-center">
               <Image
                 src="/velogo.png"
                 alt="Vardhan Enterprises Logo"
-                width={180}
-                height={80}
+                width={170}
+                height={75}
                 className="object-contain"
                 style={{ width: "auto", height: "auto" }}
                 priority
               />
             </div>
 
-            {/* VIEW 1: SIGN IN (PASSWORD OR 4-DIGIT PIN) */}
+            {/* VIEW 1: SIGN IN */}
             {viewMode === "login" && (
               <>
-                <div className="mb-7 text-center lg:text-left">
+                <div className="mb-6 text-center lg:text-left">
                   <h2 className="text-3xl font-bold text-gray-900 mb-1.5 tracking-tight">Welcome Back</h2>
-                  <p className="text-gray-500 font-medium text-sm">
-                    Sign in using your Password or 4-Digit PIN
-                  </p>
+                  <p className="text-gray-500 font-medium text-sm">Please sign in to your account</p>
                 </div>
 
-                {/* Method Selector Tabs */}
-                <div
-                  className="grid grid-cols-2 gap-1.5 p-1 bg-gray-100 rounded-lg mb-5 border border-gray-200"
-                  role="tablist"
-                  aria-label="Login Method"
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={loginMethod === "PASSWORD"}
-                    onClick={() => handleSwitchMethod("PASSWORD")}
-                    className={`flex items-center justify-center gap-2 py-2 px-3 rounded-md text-xs font-bold transition-all cursor-pointer ${
-                      loginMethod === "PASSWORD"
-                        ? "bg-white text-[#1c5ba9] shadow-sm"
-                        : "text-gray-500 hover:text-gray-700"
-                    }`}
-                  >
-                    <Lock size={14} />
-                    <span>Password</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={loginMethod === "PIN"}
-                    onClick={() => handleSwitchMethod("PIN")}
-                    className={`flex items-center justify-center gap-2 py-2 px-3 rounded-md text-xs font-bold transition-all cursor-pointer ${
-                      loginMethod === "PIN"
-                        ? "bg-white text-[#1c5ba9] shadow-sm"
-                        : "text-gray-500 hover:text-gray-700"
-                    }`}
-                  >
-                    <KeyRound size={14} />
-                    <span>4-Digit PIN</span>
-                  </button>
-                </div>
-
-                <form onSubmit={handleLoginSubmit} className="w-full flex flex-col gap-4" noValidate>
+                <form onSubmit={handleLoginSubmit} className="w-full flex flex-col gap-3.5" noValidate>
                   <div className="flex flex-col gap-1.5">
                     <label
                       htmlFor="username"
@@ -430,50 +555,47 @@ export default function Login() {
                       Username
                     </label>
                     <input
+                      ref={usernameInputRef}
                       type="text"
                       value={username}
                       onChange={(e) => setUsername(e.target.value)}
-                      className="w-full px-4 py-3 rounded border border-gray-300 bg-gray-50 focus:bg-white focus:ring-2 focus:ring-[#1c5ba9] focus:border-transparent transition-all outline-none"
+                      className="w-full h-[50px] px-4 rounded border border-gray-300 bg-gray-50 focus:bg-white focus:ring-2 focus:ring-[#1c5ba9] focus:border-transparent transition-all outline-none"
                       required
                       autoComplete="username"
                       id="username"
                       name="username"
-                      placeholder="Enter your username"
                     />
                   </div>
 
-                  {loginMethod === "PASSWORD" ? (
-                    <div className="flex flex-col gap-1.5">
-                      <div className="flex items-center justify-between">
-                        <label
-                          htmlFor="password"
-                          className="text-xs font-bold text-gray-600 uppercase tracking-wide"
-                        >
-                          Password
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setError("");
-                            setInfoMessage("");
-                            setViewMode("forgot");
-                          }}
-                          className="text-xs font-semibold text-[#1c5ba9] hover:underline cursor-pointer"
-                        >
-                          Forgot Password?
-                        </button>
-                      </div>
-                      <div className="relative">
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between h-4">
+                      <label
+                        htmlFor={loginMethod === "PIN" ? "pin-digit-0" : "password"}
+                        className="text-xs font-bold text-gray-600 uppercase tracking-wide"
+                      >
+                        {loginMethod === "PIN" ? "4-Digit PIN" : "Password"}
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setViewMode("forgot")}
+                        className="text-xs font-semibold text-[#1c5ba9] hover:underline cursor-pointer"
+                      >
+                        Forgot Password?
+                      </button>
+                    </div>
+
+                    {loginMethod === "PASSWORD" ? (
+                      <div className="relative h-[50px]">
                         <input
+                          ref={passwordInputRef}
                           type={showPassword ? "text" : "password"}
                           value={password}
                           onChange={(e) => setPassword(e.target.value)}
-                          className="w-full px-4 py-3 pr-12 rounded border border-gray-300 bg-gray-50 focus:bg-white focus:ring-2 focus:ring-[#1c5ba9] focus:border-transparent transition-all outline-none"
+                          className="w-full h-full px-4 pr-12 rounded border border-gray-300 bg-gray-50 focus:bg-white focus:ring-2 focus:ring-[#1c5ba9] focus:border-transparent transition-all outline-none"
                           required
                           autoComplete="current-password"
                           id="password"
                           name="password"
-                          placeholder="Enter your password"
                         />
                         <button
                           type="button"
@@ -485,75 +607,71 @@ export default function Login() {
                           {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
                         </button>
                       </div>
-                    </div>
-                  ) : (
-                    <div className="flex flex-col gap-1.5">
-                      <div className="flex items-center justify-between">
-                        <label
-                          htmlFor="pin"
-                          className="text-xs font-bold text-gray-600 uppercase tracking-wide"
-                        >
-                          4-Digit PIN
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setError("");
-                            setInfoMessage("");
-                            setViewMode("forgot");
-                          }}
-                          className="text-xs font-semibold text-[#1c5ba9] hover:underline cursor-pointer"
-                        >
-                          Forgot Password?
-                        </button>
-                      </div>
-                      <div className="relative">
-                        <input
-                          type={showPin ? "text" : "password"}
-                          inputMode="numeric"
-                          pattern="\d{4}"
-                          maxLength={4}
-                          value={pin}
-                          onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
-                          className="w-full px-4 py-3 pr-12 rounded border border-gray-300 bg-gray-50 focus:bg-white focus:ring-2 focus:ring-[#1c5ba9] focus:border-transparent transition-all outline-none font-mono tracking-[0.5em] text-center text-lg"
-                          required
-                          autoComplete="one-time-code"
-                          id="pin"
-                          name="pin"
-                          placeholder="••••"
-                        />
+                    ) : (
+                      <div className="flex items-center gap-2 h-[50px]">
+                        <div className="grid grid-cols-4 gap-2 flex-1 h-full">
+                          {pinDigits.map((digit, idx) => (
+                            <input
+                              key={idx}
+                              id={idx === 0 ? "pin-digit-0" : undefined}
+                              ref={(el) => {
+                                pinInputRefs.current[idx] = el;
+                              }}
+                              type={showPin ? "text" : "password"}
+                              inputMode="numeric"
+                              maxLength={1}
+                              value={digit}
+                              disabled={isLoading}
+                              onChange={(e) => handlePinDigitChange(idx, e.target.value)}
+                              onKeyDown={(e) => handlePinKeyDown(idx, e)}
+                              onPaste={handlePinPaste}
+                              aria-label={`PIN digit ${idx + 1}`}
+                              className="w-full h-full text-center text-lg font-mono font-bold rounded border border-gray-300 bg-gray-50 focus:bg-white focus:ring-2 focus:ring-[#1c5ba9] focus:border-transparent outline-none transition-all disabled:opacity-60"
+                            />
+                          ))}
+                        </div>
                         <button
                           type="button"
                           onClick={() => setShowPin(!showPin)}
-                          className="absolute right-3 top-1/2 transform -translate-y-1/2 text-gray-400 hover:text-gray-600 focus:outline-none cursor-pointer"
+                          className="w-10 h-full flex items-center justify-center rounded border border-gray-300 bg-gray-50 hover:bg-gray-100 text-gray-400 hover:text-gray-600 focus:outline-none cursor-pointer shrink-0"
                           tabIndex={-1}
                           aria-label={showPin ? "Hide PIN" : "Show PIN"}
                         >
                           {showPin ? <EyeOff size={18} /> : <Eye size={18} />}
                         </button>
                       </div>
-                      <p className="text-[11px] text-gray-500">
-                        You can set or update your 4-digit PIN anytime in Profile Settings.
-                      </p>
-                    </div>
-                  )}
-
-                  {error && (
-                    <div className="text-red-600 text-sm font-medium p-3 bg-red-50 border border-red-200 rounded-lg">
-                      {error}
-                    </div>
-                  )}
+                    )}
+                  </div>
 
                   <button
                     type="submit"
                     disabled={isLoading}
-                    className={`w-full py-3.5 mt-2 text-white text-sm font-bold rounded shadow-lg transition-all duration-200 uppercase tracking-wide cursor-pointer ${
+                    className={`w-full py-3 mt-1.5 text-white text-sm font-bold rounded shadow-lg transition-all duration-200 uppercase tracking-wide cursor-pointer ${
                       isLoading
                         ? "bg-[#1c5ba9]/70 cursor-not-allowed"
                         : "bg-[#1c5ba9] hover:bg-[#154682] active:scale-[0.98]"
                     }`}
                   >
-                    {isLoading ? "Authenticating..." : `Sign In with ${loginMethod === "PIN" ? "PIN" : "Password"}`}
+                    {isLoading ? "Authenticating..." : "Sign In"}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleToggleLoginMethod}
+                    disabled={isLoading}
+                    className="w-full py-2.5 border-2 border-[#1c5ba9] text-[#1c5ba9] bg-[#1c5ba9]/5 hover:bg-[#1c5ba9]/10 text-sm font-bold rounded transition-all duration-200 uppercase tracking-wide flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] disabled:opacity-60"
+                  >
+                    {loginMethod === "PASSWORD" ? (
+                      <>
+                        <KeyRound size={16} />
+                        Login with PIN
+                      </>
+                    ) : (
+                      <>
+                        <Lock size={16} />
+                        Login with Password
+                      </>
+                    )}
                   </button>
                 </form>
               </>
@@ -598,18 +716,6 @@ export default function Login() {
                     </p>
                   </div>
 
-                  {error && (
-                    <div className="text-red-600 text-sm font-medium p-3 bg-red-50 border border-red-200 rounded-lg">
-                      {error}
-                    </div>
-                  )}
-
-                  {infoMessage && (
-                    <div className="text-emerald-700 text-sm font-medium p-3 bg-emerald-50 border border-emerald-200 rounded-lg">
-                      {infoMessage}
-                    </div>
-                  )}
-
                   <button
                     type="submit"
                     disabled={isLoading}
@@ -652,24 +758,9 @@ export default function Login() {
                     <Mail size={24} />
                   </div>
                   <h2 className="text-2xl font-bold text-gray-900 mb-1.5">Forgot Your Password?</h2>
-                  <p className="text-sm text-gray-500 leading-relaxed">
+                    <p className="text-sm text-gray-500 leading-relaxed">
                     No worries — resetting your password takes less than a minute.
                   </p>
-                </div>
-
-                {/* Layman-friendly 3-step guide */}
-                <div className="bg-blue-50/70 border border-blue-100 rounded-xl p-4 mb-5">
-                  <p className="text-xs font-bold text-[#1c5ba9] uppercase tracking-wide mb-2">
-                    How it works (3 Easy Steps)
-                  </p>
-                  <ol className="text-xs text-gray-700 space-y-1.5 list-decimal list-inside leading-relaxed">
-                    <li>Type the email address linked to your account below.</li>
-                    <li>
-                      Open the email from <span className="font-semibold">{SUPPORT_EMAIL}</span> and click{" "}
-                      <span className="font-semibold">Reset My Password</span>.
-                    </li>
-                    <li>Enter a new password and sign right back in.</li>
-                  </ol>
                 </div>
 
                 <form onSubmit={handleForgotSubmit} className="flex flex-col gap-4" noValidate>
@@ -678,7 +769,7 @@ export default function Login() {
                       htmlFor="forgot-email"
                       className="text-xs font-bold text-gray-600 uppercase tracking-wide"
                     >
-                      Registered Email Address
+                      Email Address
                     </label>
                     <input
                       id="forgot-email"
@@ -691,12 +782,6 @@ export default function Login() {
                       autoFocus
                     />
                   </div>
-
-                  {error && (
-                    <div className="text-red-600 text-sm font-medium p-3 bg-red-50 border border-red-200 rounded-lg">
-                      {error}
-                    </div>
-                  )}
 
                   <button
                     type="submit"
@@ -744,18 +829,6 @@ export default function Login() {
                     <li>If you do not see it within 2 minutes, check your <span className="font-semibold">Spam or Junk</span> folder.</li>
                   </ul>
                 </div>
-
-                {error && (
-                  <div className="text-red-600 text-sm font-medium p-3 mb-3 bg-red-50 border border-red-200 rounded-lg">
-                    {error}
-                  </div>
-                )}
-
-                {infoMessage && (
-                  <div className="text-emerald-700 text-sm font-medium p-3 mb-3 bg-emerald-50 border border-emerald-200 rounded-lg">
-                    {infoMessage}
-                  </div>
-                )}
 
                 <div className="flex flex-col gap-3">
                   <button
@@ -806,12 +879,26 @@ export default function Login() {
                 </div>
               </div>
             )}
+
+            {/* Minimalist Bottom Support Link */}
+            {viewMode !== "support" && (
+              <div className="mt-3.5 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setViewMode("support")}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-gray-400 hover:text-[#1c5ba9] transition-colors cursor-pointer"
+                >
+                  <LifeBuoy size={12} />
+                  <span>Need help?</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </main>
 
       {/* Sticky Footer */}
-      <footer className="w-full bg-black text-gray-400 py-3 px-6 flex justify-end items-center text-xs font-medium z-20">
+      <footer className="w-full bg-black text-gray-400 py-2.5 px-6 flex justify-end items-center text-xs font-medium z-20">
         <span>
           Powered by{" "}
           <a

@@ -1,23 +1,37 @@
 "use client";
 
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useSyncExternalStore } from "react";
 import Link from "next/link";
-import { User, Users, LogOut, ChevronDown, FileText, History, CreditCard, IndianRupee } from "lucide-react";
-import { useRouter } from "next/navigation";
-import api from "@/utils/api";
+import { User, Users, LogOut, FileText, History, CreditCard } from "lucide-react";
+
+function subscribeRole(callback: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener("storage", callback);
+  window.addEventListener("auth-state-changed", callback);
+  return () => {
+    window.removeEventListener("storage", callback);
+    window.removeEventListener("auth-state-changed", callback);
+  };
+}
+
+function getIsAdminSnapshot(): boolean {
+  if (typeof window === "undefined") return false;
+  const role = localStorage.getItem("role");
+  return role === "ROLE_ADMIN" || role === "ADMIN";
+}
+
+function getIsAdminServerSnapshot(): boolean {
+  return false;
+}
 
 export default function Header() {
   const [isOpen, setIsOpen] = useState(false);
-  const [isAdmin, setIsAdmin] = useState(false);
+  const isAdmin = useSyncExternalStore(
+    subscribeRole,
+    getIsAdminSnapshot,
+    getIsAdminServerSnapshot
+  );
   const dropdownRef = useRef<HTMLDivElement>(null);
-  const router = useRouter();
-
-  useEffect(() => {
-    const role = localStorage.getItem("role");
-    if (role === "ROLE_ADMIN" || role === "ADMIN") {
-      setIsAdmin(true);
-    }
-  }, []);
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -33,20 +47,26 @@ export default function Header() {
     const refreshToken = localStorage.getItem("refreshToken");
     const accessToken = localStorage.getItem("accessToken");
 
-    if (!refreshToken) {
-      localStorage.clear();
-      router.replace("/");
-      return;
+    localStorage.clear();
+    sessionStorage.clear();
+    window.dispatchEvent(new Event("auth-state-changed"));
+
+    if (refreshToken) {
+      try {
+        await fetch("/api/backend/api/auth/logout", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+          },
+          body: JSON.stringify({ refreshToken }),
+        });
+      } catch (error) {
+        console.error("Logout failed", error);
+      }
     }
 
-    try {
-      await api.post("/api/auth/logout", { refreshToken });
-    } catch (error) {
-      console.error("Logout failed", error);
-    } finally {
-      localStorage.clear();
-      router.replace("/");
-    }
+    window.location.replace("/");
   };
 
   return (

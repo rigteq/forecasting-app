@@ -12,6 +12,32 @@ const nextConfig: NextConfig = {
       },
     ];
   },
+  async headers() {
+    const noStoreHeaders = [
+      {
+        key: "Cache-Control",
+        value: "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0",
+      },
+      {
+        key: "Pragma",
+        value: "no-cache",
+      },
+      {
+        key: "Expires",
+        value: "0",
+      },
+    ];
+    return [
+      {
+        source: "/dashboard/:path*",
+        headers: noStoreHeaders,
+      },
+      {
+        source: "/user-dashboard/:path*",
+        headers: noStoreHeaders,
+      },
+    ];
+  },
 };
 
 export default nextConfig;
