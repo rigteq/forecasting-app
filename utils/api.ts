@@ -26,10 +26,12 @@ api.interceptors.response.use(
     if (error.response?.status === 401) {
 
       localStorage.clear();
+      sessionStorage.clear();
+      window.dispatchEvent(new Event("auth-state-changed"));
 
       toast.error("Session expired. Please login again.", { toastId: 'session_expired' });
 
-      window.location.href = "/";
+      window.location.replace("/");
     }
 
     return Promise.reject(error);

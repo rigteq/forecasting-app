@@ -17,6 +17,7 @@ import {
 import { useRouter } from "next/navigation";
 import { toast } from "react-toastify";
 import api from "@/utils/api";
+import { getSafeUiErrorMessage } from "@/utils/safeErrors";
 import Pagination from "@/components/Pagination";
 
 export default function ClientsPage() {
@@ -33,6 +34,7 @@ export default function ClientsPage() {
     username: "",
     email: "",
     password: "",
+    pin: "",
     forecastDays: "15",
     transitTime: "5",
   });
@@ -142,6 +144,12 @@ export default function ClientsPage() {
     setSubmitError("");
     setIsSubmitting(true);
 
+    if (formData.pin && !/^\d{4}$/.test(formData.pin)) {
+      setSubmitError("4-digit PIN must be exactly 4 numeric digits.");
+      setIsSubmitting(false);
+      return;
+    }
+
     try {
 
 
@@ -153,6 +161,7 @@ export default function ClientsPage() {
           username: formData.username,
           email: formData.email,
           password: formData.password,
+          pin: formData.pin || undefined,
           role: "USER", // always create client as USER
           forecastDays: parseInt(formData.forecastDays),
           transitTime: parseInt(formData.transitTime)
@@ -173,11 +182,17 @@ export default function ClientsPage() {
         username: "",
         email: "",
         password: "",
+        pin: "",
         forecastDays: "15",
         transitTime: "5",
       });
     } catch (error: any) {
-      setSubmitError(error.response?.data?.message || "Failed to create client. Please try again.");
+      setSubmitError(
+        getSafeUiErrorMessage(
+          error.response?.data?.message,
+          "Failed to create client. Please try again."
+        )
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -406,6 +421,25 @@ export default function ClientsPage() {
                     </button>
                   </div>
                 </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-gray-600 uppercase tracking-wider">4-Digit Login PIN (Optional)</label>
+                <input
+                  type="password"
+                  name="pin"
+                  inputMode="numeric"
+                  maxLength={4}
+                  value={formData.pin}
+                  onChange={(e) =>
+                    setFormData((prev) => ({
+                      ...prev,
+                      pin: e.target.value.replace(/\D/g, "").slice(0, 4),
+                    }))
+                  }
+                  className="w-full px-4 py-2 border border-gray-300 rounded focus:ring-2 focus:ring-[#1c5ba9]/50 focus:border-[#1c5ba9] transition-colors outline-none text-sm font-mono tracking-widest"
+                  placeholder="Optional 4 digits (e.g. 1234)"
+                />
               </div>
 
               <div className="grid grid-cols-2 gap-4">
